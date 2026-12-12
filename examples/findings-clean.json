@@ -1,0 +1,18 @@
+[
+  {
+    "file": "src/auth.js",
+    "line": 5,
+    "rule": "weak-hash",
+    "severity": "high",
+    "snippet": "return createHash(\"md5\").update(password).digest(\"hex\");",
+    "title": "MD5 used for password hashing"
+  },
+  {
+    "file": "src/db.js",
+    "line": 3,
+    "rule": "sql-injection",
+    "severity": "critical",
+    "snippet": "const query = \"SELECT * FROM users WHERE name = '\" + name + \"'\";",
+    "title": "User input concatenated into SQL query"
+  }
+]

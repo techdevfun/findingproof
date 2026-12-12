@@ -1,0 +1,43 @@
+# findingproof 0.1.0 - do your audit findings point at real code?
+
+$ node dist/cli.js check examples/findings-stale.json --root examples/app
+findingproof check examples/findings-stale.json (generic-json, root=examples/app, fail-on=moved)
+[VERIFIED] #0 src/auth.js:5 weak-hash - MD5 used for password hashing
+[VERIFIED] #1 src/auth.js:5 weak-hash - MD5 used for password hashing (reported twice) [duplicate of #0]
+[MOVED] #2 src/db.js:7 -> line 3 sql-injection - User input concatenated into SQL query
+    snippet not at cited line 7; found at line 3
+[WEAK] #3 src/auth.js:14 hardcoded-admin - Hardcoded admin user id check
+    file and line exist but no snippet to verify
+[UNANCHORED] #4 src/payments.js:88 code-injection - Eval of request body in payments handler
+    cited file does not exist
+summary: 5 finding(s): 2 verified, 1 moved, 1 unanchored, 1 weak, 1 duplicate(s)
+verdict: [FAIL]
+exit: 1
+
+$ node dist/cli.js check examples/findings-clean.json --root examples/app
+findingproof check examples/findings-clean.json (generic-json, root=examples/app, fail-on=moved)
+[VERIFIED] #0 src/auth.js:5 weak-hash - MD5 used for password hashing
+[VERIFIED] #1 src/db.js:3 sql-injection - User input concatenated into SQL query
+summary: 2 finding(s): 2 verified, 0 moved, 0 unanchored, 0 weak, 0 duplicate(s)
+verdict: [PASS]
+exit: 0
+
+$ node dist/cli.js check examples/results.sarif --root examples/app
+findingproof check examples/results.sarif (sarif, root=examples/app, fail-on=moved)
+[VERIFIED] #0 src/auth.js:5 weak-hash - MD5 used for password hashing
+[VERIFIED] #1 src/db.js:3 sql-injection - User input concatenated into SQL query
+summary: 2 finding(s): 2 verified, 0 moved, 0 unanchored, 0 weak, 0 duplicate(s)
+verdict: [PASS]
+exit: 0
+
+$ node dist/cli.js explain verdicts | head -n 9
+Verdicts - what each anchor result means
+
+VERIFIED    The cited file exists and the quoted snippet matches the
+            cited line (whitespace-normalised). The evidence is real.
+MOVED       The snippet is not at the cited line but exists elsewhere
+            in the same file. The finding is probably stale, not fake;
+            the report gives the new line.
+UNANCHORED  The file is missing, the line is past end of file with no
+            matching snippet, the snippet exists nowhere in the file,
+exit: 0
