@@ -3,7 +3,7 @@
  * working tree. This module never judges whether a finding is a true
  * security issue. It only answers: is the evidence where the finding says?
  */
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Finding } from "./findings.js";
 
@@ -26,52 +26,68 @@ export interface AnchorSummary {
 }
 
 /** Collapse all whitespace runs so re-indentation does not break a match. */
-export function normaliseSnippet(text: string): string {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim().replace(/\s+/g, " "))
-    .filter((line) => line !== "")
-    .join("\n");
-}
-
-function snippetLineCount(snippet: string): number {
-  return normaliseSnippet(snippet).split("\n").length;
+function normaliseLine(line: string): string {
+  return line.trim().replace(/\s+/g, " ");
 }
 
 /**
- * Does the normalised snippet match the file window starting at startIdx
- * (0-based)? A single-line snippet also matches as a substring of the line,
- * because scanners often quote only the interesting fragment.
+ * Normalise a snippet line by line. Leading and trailing blank lines are
+ * dropped, but interior blank lines are kept: they are part of the quoted
+ * window, so a snippet spanning a blank line only matches a window that
+ * also spans one.
+ */
+export function normaliseSnippet(text: string): string {
+  const lines = text.split(/\r?\n/).map(normaliseLine);
+  while (lines.length > 0 && lines[0] === "") lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n");
+}
+
+/** Prepared snippet: normalised lines, prepared once per finding. */
+function prepareSnippet(snippet: string): string[] {
+  const wanted = normaliseSnippet(snippet);
+  return wanted === "" ? [] : wanted.split("\n");
+}
+
+/**
+ * Does the prepared snippet match the file window starting at startIdx
+ * (0-based)? normalisedLines is the file's lines, normalised once when the
+ * file is loaded and cached, so searching never re-normalises per line.
+ * A single-line snippet also matches as a substring of the line, because
+ * scanners often quote only the interesting fragment.
  */
 function matchesAt(
-  lines: string[],
+  normalisedLines: string[],
   startIdx: number,
-  snippet: string,
+  wanted: string[],
 ): boolean {
-  const wanted = normaliseSnippet(snippet);
-  if (wanted === "") return false;
-  const count = snippetLineCount(snippet);
-  if (startIdx < 0 || startIdx + count > lines.length) return false;
-  const window = normaliseSnippet(
-    lines.slice(startIdx, startIdx + count).join("\n"),
-  );
-  if (window === wanted) return true;
-  if (count === 1) {
-    const line = normaliseSnippet(lines[startIdx] ?? "");
-    return line.includes(wanted);
+  if (wanted.length === 0) return false;
+  if (startIdx < 0 || startIdx + wanted.length > normalisedLines.length) {
+    return false;
   }
-  return false;
+  if (wanted.length === 1) {
+    return (normalisedLines[startIdx] ?? "").includes(wanted[0] ?? "");
+  }
+  for (let offset = 0; offset < wanted.length; offset += 1) {
+    if (normalisedLines[startIdx + offset] !== wanted[offset]) return false;
+  }
+  return true;
 }
 
 /** First 1-based line where the snippet matches, or null. */
-function findSnippet(lines: string[], snippet: string): number | null {
-  for (let i = 0; i < lines.length; i += 1) {
-    if (matchesAt(lines, i, snippet)) return i + 1;
+function findSnippet(
+  normalisedLines: string[],
+  wanted: string[],
+): number | null {
+  for (let i = 0; i < normalisedLines.length; i += 1) {
+    if (matchesAt(normalisedLines, i, wanted)) return i + 1;
   }
   return null;
 }
 
-type FileLoad = { ok: true; lines: string[] } | { ok: false; reason: string };
+type FileLoad =
+  | { ok: true; lines: string[]; normalisedLines: string[] }
+  | { ok: false; reason: string };
 
 function loadCitedFile(root: string, cited: string): FileLoad {
   if (cited === "") {
@@ -81,28 +97,50 @@ function loadCitedFile(root: string, cited: string): FileLoad {
   const target = isAbsolute(cited)
     ? resolve(cited)
     : resolve(join(rootAbs, cited));
+  const escapes = {
+    ok: false as const,
+    reason: "cited path escapes the --root directory; not read",
+  };
   const rel = relative(rootAbs, target);
   if (rel.startsWith(".." + sep) || rel === ".." || isAbsolute(rel)) {
-    return {
-      ok: false,
-      reason: "cited path escapes the --root directory; not read",
-    };
+    return escapes;
+  }
+  // Lexical containment is not enough: a symlink inside --root can point
+  // outside it. Resolve both sides with realpath (the root itself may be
+  // reached through a symlink) and re-check containment before reading.
+  let realRoot: string;
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(target);
+    realRoot = realpathSync(rootAbs);
+  } catch {
+    return { ok: false, reason: "cited file does not exist" };
+  }
+  const realRel = relative(realRoot, realTarget);
+  if (
+    realRel.startsWith(".." + sep) ||
+    realRel === ".." ||
+    isAbsolute(realRel)
+  ) {
+    return escapes;
   }
   let stat;
   try {
-    stat = statSync(target);
+    stat = statSync(realTarget);
   } catch {
     return { ok: false, reason: "cited file does not exist" };
   }
   if (!stat.isFile()) {
     return { ok: false, reason: "cited path is not a file" };
   }
-  const text = readFileSync(target, "utf8");
+  const text = readFileSync(realTarget, "utf8");
   const lines = text.split(/\r?\n/);
   // A trailing newline produces a phantom empty last line; drop it so line
   // numbers match editors.
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-  return { ok: true, lines };
+  // Normalise once per file; the caller caches this load per cited path,
+  // so repeated findings on a large file never re-normalise its lines.
+  return { ok: true, lines, normalisedLines: lines.map(normaliseLine) };
 }
 
 export function verifyFindings(
@@ -123,6 +161,8 @@ export function verifyFindings(
     let verdict: Verdict;
     let reason: string;
     let foundLine: number | null = null;
+    const wanted =
+      finding.snippet === null ? [] : prepareSnippet(finding.snippet);
 
     if (!load.ok) {
       verdict = "UNANCHORED";
@@ -141,13 +181,13 @@ export function verifyFindings(
       }
     } else if (
       finding.line !== null &&
-      matchesAt(load.lines, finding.line - 1, finding.snippet)
+      matchesAt(load.normalisedLines, finding.line - 1, wanted)
     ) {
       verdict = "VERIFIED";
       reason = "snippet matches the cited line";
       foundLine = finding.line;
     } else {
-      const elsewhere = findSnippet(load.lines, finding.snippet);
+      const elsewhere = findSnippet(load.normalisedLines, wanted);
       if (elsewhere !== null && finding.line !== null) {
         verdict = "MOVED";
         reason = `snippet not at cited line ${finding.line}; found at line ${elsewhere}`;

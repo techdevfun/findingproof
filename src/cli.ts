@@ -38,14 +38,22 @@ const SAMPLE = [
   },
 ];
 
-function fail(message: string, json: boolean): never {
+function fail(message: string, json: boolean, usage?: string): never {
   if (json) {
-    console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+    const error = usage === undefined ? message : `${message}\n${usage}`;
+    console.log(JSON.stringify({ ok: false, error }, null, 2));
   } else {
     console.error(`error: ${message}`);
+    if (usage !== undefined) console.error(usage);
   }
   process.exit(2);
 }
+
+const CHECK_USAGE =
+  "usage: findingproof check <findings.sarif|findings.json> [--root dir] [--fail-on unanchored|moved|weak|any] [--json]";
+const EXPLAIN_USAGE =
+  "usage: findingproof explain [verdicts|sarif|generic|fail-on|limits] [--json]";
+const INIT_USAGE = "usage: findingproof init [--out findings.json] [--json]";
 
 interface CheckArgs {
   file: string;
@@ -58,13 +66,17 @@ function parseCheckArgs(args: string[]): CheckArgs {
   let file: string | null = null;
   let root = ".";
   let failOn: FailOn = "moved";
-  let json = false;
+  let json = args.includes("--json");
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i] ?? "";
     if (arg === "--json") {
       json = true;
     } else if (arg === "--root") {
-      root = args[i + 1] ?? fail("--root needs a directory", json);
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        fail("--root needs a directory", json, CHECK_USAGE);
+      }
+      root = value as string;
       i += 1;
     } else if (arg === "--fail-on") {
       const value = args[i + 1] ?? "";
@@ -74,19 +86,23 @@ function parseCheckArgs(args: string[]): CheckArgs {
         value !== "weak" &&
         value !== "any"
       ) {
-        fail("--fail-on must be unanchored, moved, weak or any", json);
+        fail(
+          "--fail-on must be unanchored, moved, weak or any",
+          json,
+          CHECK_USAGE,
+        );
       }
       failOn = value as FailOn;
       i += 1;
     } else if (arg.startsWith("--")) {
-      fail(`unknown option ${arg}`, json);
+      fail(`unknown option ${arg}`, json, CHECK_USAGE);
     } else if (file === null) {
       file = arg;
     } else {
-      fail(`unexpected argument ${arg}`, json);
+      fail(`unexpected argument ${arg}`, json, CHECK_USAGE);
     }
   }
-  if (file === null) fail("check needs a findings file", json);
+  if (file === null) fail("check needs a findings file", json, CHECK_USAGE);
   return { file: file as string, root, failOn, json };
 }
 
@@ -164,10 +180,20 @@ function runCheck(args: string[]): void {
 
 function runExplain(args: string[]): void {
   const json = args.includes("--json");
-  const topic = args.find((a) => !a.startsWith("--"));
+  let topic: string | undefined;
+  for (const arg of args) {
+    if (arg === "--json") continue;
+    if (arg.startsWith("--")) {
+      fail(`unknown option ${arg}`, json, EXPLAIN_USAGE);
+    }
+    if (topic !== undefined) {
+      fail(`unexpected argument ${arg}`, json, EXPLAIN_USAGE);
+    }
+    topic = arg;
+  }
   const text = explainText(topic);
   if (text === null) {
-    fail(`unknown explain topic ${topic}`, json);
+    fail(`unknown explain topic ${topic}`, json, EXPLAIN_USAGE);
   }
   if (json) {
     console.log(JSON.stringify({ topic: topic ?? null, text }, null, 2));
@@ -178,8 +204,27 @@ function runExplain(args: string[]): void {
 
 function runInit(args: string[]): void {
   const json = args.includes("--json");
-  const outIdx = args.indexOf("--out");
-  const out = outIdx >= 0 ? args[outIdx + 1] : undefined;
+  let out: string | undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? "";
+    if (arg === "--json") continue;
+    if (arg === "--out") {
+      if (out !== undefined) {
+        fail("--out given more than once", json, INIT_USAGE);
+      }
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        fail("--out needs a file path", json, INIT_USAGE);
+      }
+      out = value;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      fail(`unknown option ${arg}`, json, INIT_USAGE);
+    }
+    fail(`unexpected argument ${arg}`, json, INIT_USAGE);
+  }
   const body = JSON.stringify(SAMPLE, null, 2) + "\n";
   if (out === undefined) {
     if (json) {

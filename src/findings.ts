@@ -59,12 +59,24 @@ function parseSarif(root: Record<string, unknown>): Finding[] {
     throw new InputError("SARIF input has no runs array");
   }
   const findings: Finding[] = [];
-  for (const run of runs) {
-    if (!isRecord(run)) continue;
+  for (let runIndex = 0; runIndex < runs.length; runIndex += 1) {
+    const run = runs[runIndex];
+    if (!isRecord(run)) {
+      throw new InputError(`SARIF runs[${runIndex}] is not an object`);
+    }
     const results = run["results"];
-    if (!Array.isArray(results)) continue;
-    for (const result of results) {
-      if (!isRecord(result)) continue;
+    if (!Array.isArray(results)) {
+      throw new InputError(
+        `SARIF runs[${runIndex}].results is missing or not an array`,
+      );
+    }
+    for (let resultIndex = 0; resultIndex < results.length; resultIndex += 1) {
+      const result = results[resultIndex];
+      if (!isRecord(result)) {
+        throw new InputError(
+          `SARIF runs[${runIndex}].results[${resultIndex}] is not an object`,
+        );
+      }
       const locations = result["locations"];
       const first = Array.isArray(locations) ? locations[0] : undefined;
       const physical = isRecord(first) ? first["physicalLocation"] : undefined;
@@ -131,7 +143,7 @@ export function parseFindings(text: string): ParsedFindings {
     };
   }
   if (isRecord(data)) {
-    if (Array.isArray(data["runs"])) {
+    if ("runs" in data) {
       return { format: "sarif", findings: parseSarif(data) };
     }
     if (Array.isArray(data["findings"])) {

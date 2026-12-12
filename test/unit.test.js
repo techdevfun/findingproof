@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -84,6 +84,27 @@ test("malformed input raises InputError", () => {
   assert.throws(() => parseFindings("not json"), InputError);
   assert.throws(() => parseFindings('{"nope": true}'), InputError);
   assert.throws(() => parseFindings('[{"line": 1}]'), InputError);
+});
+
+test("structurally malformed SARIF raises InputError, never zero findings", () => {
+  const malformed = [
+    '{"runs":[{"results":"not-an-array"}]}',
+    '{"runs":[{}]}',
+    '{"runs":[{"results":[42,null,"x"]}]}',
+    '{"runs":[42]}',
+    '{"runs":"not-an-array"}',
+    '{"runs":[{"results":[[]]}]}',
+  ];
+  for (const text of malformed) {
+    assert.throws(() => parseFindings(text), InputError, text);
+  }
+});
+
+test("empty SARIF results array is valid zero findings", () => {
+  const parsed = parseFindings('{"runs":[{"results":[]}]}');
+  assert.equal(parsed.format, "sarif");
+  assert.equal(parsed.findings.length, 0);
+  assert.equal(parseFindings('{"runs":[]}').findings.length, 0);
 });
 
 test("VERIFIED when snippet matches cited line", () => {
@@ -179,6 +200,97 @@ test("multi-line snippet window matches", () => {
     makeTree(),
   );
   assert.equal(results[0].verdict, "VERIFIED");
+});
+
+test("multi-line snippet containing a blank line matches a true window", () => {
+  const root = mkdtempSync(join(tmpdir(), "findingproof-"));
+  writeFileSync(
+    join(root, "a.js"),
+    ["const x = 1;", "", "function f() {", "  return x;", "}", ""].join("\n"),
+  );
+  const snippet = "const x = 1;\n\nfunction f() {";
+  const verified = verifyFindings(
+    [finding({ file: "a.js", line: 1, snippet })],
+    root,
+  );
+  assert.equal(verified.results[0].verdict, "VERIFIED");
+  assert.equal(verified.results[0].foundLine, 1);
+  const moved = verifyFindings(
+    [finding({ file: "a.js", line: 4, snippet })],
+    root,
+  );
+  assert.equal(moved.results[0].verdict, "MOVED");
+  assert.equal(moved.results[0].foundLine, 1);
+  // The blank line is part of the window: without it in the file there
+  // is no match, even though both non-blank lines are present.
+  writeFileSync(join(root, "b.js"), "const x = 1;\nfunction f() {\n");
+  const noBlank = verifyFindings(
+    [finding({ file: "b.js", line: 1, snippet })],
+    root,
+  );
+  assert.equal(noBlank.results[0].verdict, "UNANCHORED");
+});
+
+test("symlink inside --root pointing outside is refused, never read", () => {
+  const root = makeTree();
+  const outside = mkdtempSync(join(tmpdir(), "findingproof-outside-"));
+  writeFileSync(join(outside, "secret.js"), "const secret = 1;\n");
+  symlinkSync(join(outside, "secret.js"), join(root, "src", "linked.js"));
+  const { results } = verifyFindings(
+    [
+      finding({
+        file: "src/linked.js",
+        line: 1,
+        snippet: "const secret = 1;",
+      }),
+    ],
+    root,
+  );
+  assert.equal(results[0].verdict, "UNANCHORED");
+  assert.match(results[0].reason, /escapes/);
+});
+
+test("symlink inside --root pointing inside still verifies", () => {
+  const root = makeTree();
+  symlinkSync(join(root, "src", "a.js"), join(root, "src", "alias.js"));
+  const { results } = verifyFindings([finding({ file: "src/alias.js" })], root);
+  assert.equal(results[0].verdict, "VERIFIED");
+});
+
+test("a --root reached through a symlink still verifies", () => {
+  const root = makeTree();
+  const holder = mkdtempSync(join(tmpdir(), "findingproof-holder-"));
+  const linkedRoot = join(holder, "root-link");
+  symlinkSync(root, linkedRoot, "dir");
+  const { results } = verifyFindings([finding({})], linkedRoot);
+  assert.equal(results[0].verdict, "VERIFIED");
+});
+
+test("50 missing snippets on a 200k-line file stay fast (cached lines)", () => {
+  const root = mkdtempSync(join(tmpdir(), "findingproof-big-"));
+  const lines = [];
+  for (let i = 1; i <= 200000; i += 1) lines.push(`const v${i} = ${i};`);
+  writeFileSync(join(root, "big.js"), lines.join("\n") + "\n");
+  const findings = [];
+  for (let i = 0; i < 50; i += 1) {
+    findings.push(
+      finding({
+        index: i,
+        file: "big.js",
+        line: 1,
+        snippet: `missingSnippet${i}();`,
+        rule: `rule-${i}`,
+      }),
+    );
+  }
+  const started = Date.now();
+  const { results, summary } = verifyFindings(findings, root);
+  const elapsedMs = Date.now() - started;
+  assert.equal(summary.unanchored, 50);
+  assert.equal(results[0].verdict, "UNANCHORED");
+  // Generous bound: re-normalising every line per finding took ~27 s for
+  // this shape; cached normalised lines finish in well under a second.
+  assert.ok(elapsedMs < 5000, `took ${elapsedMs}ms`);
 });
 
 test("fail-on ladder", () => {

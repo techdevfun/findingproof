@@ -22,7 +22,7 @@ npm run build
 node dist/cli.js --help
 ```
 
-Requires Node 20 or later. Zero runtime dependencies. No network, no LLM, no telemetry - cited paths outside `--root` are refused, not read.
+Requires Node 20 or later. Zero runtime dependencies. No network, no LLM, no telemetry - cited paths outside `--root` are refused, not read, including symlinks that resolve outside it.
 
 ## Usage
 
@@ -75,7 +75,7 @@ Duplicates (same file + line + rule) are flagged separately. `--fail-on` is a la
 
 ## Input formats
 
-**SARIF 2.1.0** - `runs[].results[]`, first location per result: `physicalLocation.artifactLocation.uri`, `region.startLine`, `region.snippet.text`, plus `ruleId`, `message.text` and `level`. Results without a location are reported UNANCHORED, never silently passed.
+**SARIF 2.1.0** - `runs[].results[]`, first location per result: `physicalLocation.artifactLocation.uri`, `region.startLine`, `region.snippet.text`, plus `ruleId`, `message.text` and `level`. Results without a location are reported UNANCHORED, never silently passed. Structurally malformed SARIF is rejected with exit 2 instead of passing as zero findings: a run that is not an object, a `results` field that is missing or not an array, or a result that is not an object. An empty `results: []` is valid and means zero findings.
 
 **Generic JSON** - an array of findings, or an object with a `findings` array:
 
@@ -112,7 +112,7 @@ Where the others are better, honestly: Sarif.Multitool validates the full SARIF 
 - Snippet matching is textual: whitespace-normalised, substring match for single lines, window match for multi-line snippets. A rewrite of the quoted text reads as MOVED or UNANCHORED.
 - MOVED search stays inside the cited file. Code moved to another file reads as UNANCHORED.
 - Only the first SARIF location per result is checked, and SARIF `uriBaseId` / indexed artifacts are not resolved.
-- This is not a SARIF schema validator. Validate structure first, then check anchors.
+- This is not a full SARIF schema validator. It rejects structurally malformed `runs`/`results` (exit 2) rather than passing them as zero findings, but deeper schema validation still belongs to your usual validator. Validate structure first, then check anchors.
 
 ## Roadmap
 

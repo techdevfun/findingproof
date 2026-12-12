@@ -146,6 +146,46 @@ test("explain and init work, including --json", () => {
   assert.equal(init[0].file, "src/auth.js");
 });
 
+test("structurally malformed SARIF exits 2, empty results passes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "findingproof-e2e-"));
+  const malformed = [
+    '{"runs":[{"results":"not-an-array"}]}',
+    '{"runs":[{}]}',
+    '{"runs":[{"results":[42,null,"x"]}]}',
+  ];
+  malformed.forEach((text, i) => {
+    const file = join(dir, `bad-${i}.sarif`);
+    writeFileSync(file, text);
+    const res = run(["check", file, "--root", "examples/app"]);
+    assert.equal(res.status, 2, text);
+    assert.match(res.stderr, /SARIF/);
+  });
+  const empty = join(dir, "empty.sarif");
+  writeFileSync(empty, '{"runs":[{"results":[]}]}');
+  const ok = run(["check", empty, "--root", "examples/app"]);
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /0 finding\(s\)/);
+  assert.match(ok.stdout, /verdict: \[PASS\]/);
+});
+
+test("init and explain reject unknown flags and missing values", () => {
+  const cases = [
+    ["init", "--bogus-flag"],
+    ["init", "--out"],
+    ["init", "--out", "--json"],
+    ["init", "extra"],
+    ["explain", "verdicts", "extra"],
+    ["explain", "--bogus-flag"],
+    ["check", "examples/findings-clean.json", "--root"],
+    ["check", "examples/findings-clean.json", "--root", "--json"],
+  ];
+  for (const args of cases) {
+    const res = run(args);
+    assert.equal(res.status, 2, args.join(" "));
+    assert.match(res.stderr + res.stdout, /usage: findingproof/);
+  }
+});
+
 test("init --out writes once and refuses to overwrite", () => {
   const dir = mkdtempSync(join(tmpdir(), "findingproof-e2e-"));
   const out = join(dir, "findings.json");

@@ -31,8 +31,13 @@ export const EXPLAIN_TOPICS: Record<string, string> = {
     "directory). Results without a location or uri are reported",
     "UNANCHORED, never silently passed.",
     "",
-    "This is not a SARIF schema validator. Validate structure with your",
-    "usual tool first; then use findingproof to check the anchors.",
+    "Structurally malformed SARIF is rejected with exit 2, never passed",
+    "as zero findings: a run that is not an object, a results field that",
+    "is missing or not an array, or a result that is not an object. An",
+    "empty results array is valid and means zero findings.",
+    "",
+    "This is not a full SARIF schema validator. Validate structure with",
+    "your usual tool first; then use findingproof to check the anchors.",
   ].join("\n"),
   generic: [
     "Generic JSON input",
@@ -74,7 +79,7 @@ export const EXPLAIN_TOPICS: Record<string, string> = {
     "  file reads as UNANCHORED.",
     "- Only the first SARIF location per result is checked.",
     "- No network, no LLM, no telemetry. Cited paths outside --root are",
-    "  refused, not read.",
+    "  refused, not read - including symlinks that resolve outside it.",
   ].join("\n"),
 };
 
